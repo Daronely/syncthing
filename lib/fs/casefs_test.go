@@ -344,3 +344,44 @@ func fakefsForTest(nfiles int, latency time.Duration, opts ...Option) (Filesyste
 
 	return fsys, paths, nil
 }
+
+func TestRealCaseFullFold(t *testing.T) {
+	// Filesystems that follow the Unicode full case folding mappings, like
+	// f2fs with the casefold option, resolve "TEST-İ.txt" (U+0130) as
+	// "test-i" plus U+0307, not as "test-i" (#11001). Our case folding needs
+	// to agree, or lookups for names that differ from the stored one only in
+	// case fail against such a filesystem.
+	testRealCase := func(t *testing.T, fsys Filesystem) {
+		testFs := newCaseFilesystem(fsys)
+		if err := testFs.MkdirAll("dir", 0o777); err != nil {
+			t.Fatal(err)
+		}
+		fd, err := testFs.Create("dir/TEST-İ.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fd.Close()
+
+		// The full case fold of U+0130: "i" plus U+0307, like f2fs.
+		for _, name := range []string{
+			"dir/TEST-İ.txt",
+			"dir/test-i\xCC\x87.txt",
+		} {
+			out, err := testFs.realCase(name)
+			if err != nil {
+				t.Errorf("realCase(%q): %v", name, err)
+			} else if out != "dir/TEST-İ.txt" {
+				t.Errorf("realCase(%q): expected %q, got %q", name, "dir/TEST-İ.txt", out)
+			}
+		}
+
+		// Plain "i" is a different name on such a filesystem and must
+		// not resolve to the stored file.
+		if _, err := testFs.realCase("dir/test-i.txt"); err == nil {
+			t.Errorf(`realCase("dir/test-i.txt"): expected an error, got none`)
+		}
+	}
+	t.Run("fake-insensitive", func(t *testing.T) {
+		testRealCase(t, newFakeFilesystem(t.Name()+"?insens=true"))
+	})
+}

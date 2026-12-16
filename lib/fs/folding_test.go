@@ -25,19 +25,26 @@ var caseCases = [][2]string{
 	// context; we should always choose the same one.
 	{"Ὀδυσσεύς", "ὀδυσσεύσ"},
 	{"ὈΔΥΣΣΕΎΣ", "ὀδυσσεύσ"},
-	// German ß doesn't really have an upper case variant, and we
-	// shouldn't mess things up when lower casing it either. We don't
-	// attempt to make ß equivalent to "ss".
-	{"Reichwaldstraße", "reichwaldstraße"},
-	// The Turks do their thing with the Is.... Like the Greek example
-	// we pick just the one canonicalized "i" although you can argue
-	// with this... From what I understand most operating systems don't
-	// get this right anyway.
-	{"İI", "ii"},
+	// German ß doesn't really have an upper case variant. Full case
+	// folding, like the case insensitive filesystems we match (f2fs and
+	// ext4 with the casefold option, which follow the Unicode "full"
+	// mappings), makes ß equivalent to "ss". On Windows and macOS the
+	// two remain different names; see the discussion in #11001.
+	{"Reichwaldstraße", "reichwaldstrasse"},
+	{"Reichwaldstrasse", "reichwaldstrasse"},
+	// The Turks do their thing with the Is. Full case folding maps İ
+	// (U+0130, LATIN CAPITAL LETTER I WITH DOT ABOVE) to "i" plus
+	// U+0307 (COMBINING DOT ABOVE), the same as case insensitive
+	// filesystems such as f2fs with the casefold option (#11001).
+	{"İI", "i\xCC\x87i"},
 	// The decomposed form of İ (I + U+0307 COMBINING DOT ABOVE), as used
 	// on macOS, must fold to the same result as the precomposed form.
-	{"I\xCC\x87I", "ii"},
-	{"I\xCC\x87kinci", "ikinci"},
+	{"I\xCC\x87I", "i\xCC\x87i"},
+	{"I\xCC\x87kinci", "i\xCC\x87kinci"},
+	// The case fold of a file name from #11001: on f2fs with casefold,
+	// "TEST-İ.txt" matches "test-i\u0307.txt" but not "test-i.txt".
+	{"TEST-\u0130.txt", "test-i\u0307.txt"},
+	{"test-i\u0307.txt", "test-i\u0307.txt"},
 	// Arabic doesn't do case folding.
 	{"العَرَبِيَّة", "العَرَبِيَّة"},
 	// Neither does Hebrew.
@@ -48,7 +55,12 @@ var caseCases = [][2]string{
 	{"チャーハン", "チャーハン"},
 	// Some special Unicode characters, however, are folded by OSes.
 	{"\u212A", "k"},
-	// Folding renormalizes to NFC
+	// Unicode case folding maps both the micro sign and the Greek small
+	// letter mu to the same rune, like the previous lower(upper())
+	// mapping did.
+	{"\u00B5", "\u03BC"},
+	{"\u039C", "\u03BC"},
+	// Folding renormalizes to NFC before folding
 	{"A\xCC\x88", "\xC3\xA4"}, // ä
 	{"a\xCC\x88", "\xC3\xA4"}, // ä
 }
