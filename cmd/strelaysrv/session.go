@@ -51,7 +51,10 @@ func newSession(serverid, clientid syncthingprotocol.DeviceID, sessionLimitBps i
 		clientid:  clientid,
 		rateLimit: makeRateLimitFunc(sessionRateLimit, globalRateLimit),
 		limiter:   sessionRateLimit,
-		connsChan: make(chan net.Conn),
+		// Buffered to the size of a full session, so that both
+		// joins can be handed over even while Serve is busy
+		// processing the first one.
+		connsChan: make(chan net.Conn, 2),
 		conns:     make([]net.Conn, 0, 2),
 	}
 
@@ -118,6 +121,8 @@ type session struct {
 
 	connsChan chan net.Conn
 	conns     []net.Conn
+
+	timedOut bool // protected by mut
 }
 
 func (s *session) AddConnection(conn net.Conn) bool {
@@ -125,6 +130,11 @@ func (s *session) AddConnection(conn net.Conn) bool {
 		log.Println("New connection for", s, "from", conn.RemoteAddr())
 	}
 
+	s.mut.Lock()
+	defer s.mut.Unlock()
+	if s.timedOut {
+		return false
+	}
 	select {
 	case s.connsChan <- conn:
 		return true
@@ -180,6 +190,15 @@ func (s *session) Serve() {
 			if debug {
 				log.Println("Session", s, "timed out")
 			}
+			// Refuse further joins, and pick up connections
+			// that were accepted but not yet received, so that
+			// CloseConns below closes them.
+			s.mut.Lock()
+			s.timedOut = true
+			for len(s.connsChan) > 0 {
+				s.conns = append(s.conns, <-s.connsChan)
+			}
+			s.mut.Unlock()
 			goto done
 		}
 	}
