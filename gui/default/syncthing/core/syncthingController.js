@@ -547,7 +547,16 @@ angular.module('syncthing.core')
                         $scope.model[folder] = data;
                         recalcLocalStateTotal();
                         console.log("refreshFolder", folder, data);
-                    }).error($scope.emitHTTPError);
+                    }).error(function (data, status, headers, config) {
+                        if (status === 404) {
+                            // The folder was removed between this refresh
+                            // being scheduled and the request going out;
+                            // nothing to show for it. Same as refreshCompletion.
+                            console.log("refreshFolder:", data);
+                        } else {
+                            $scope.emitHTTPError(data, status, headers, config);
+                        }
+                    });
                 }, 1000);
             }
             debouncedFuncs[key]();
