@@ -1344,8 +1344,11 @@ func (c *deviceConnectionTracker) accountAddedConnection(conn protocol.Connectio
 	// Update active connections metric
 	metricDeviceActiveConnections.WithLabelValues(d.String()).Inc()
 
-	// Close any connections we no longer want to retain.
-	c.closeWorsePriorityConnectionsLocked(d, conn.Priority()-upgradeThreshold)
+	// Close any connections we no longer want to retain. Connections
+	// worse than the new one by more than the upgrade threshold are
+	// replaced; the new connection itself must never fall inside that
+	// range, so the cutoff is its priority plus the threshold.
+	c.closeWorsePriorityConnectionsLocked(d, conn.Priority()+upgradeThreshold)
 }
 
 func (c *deviceConnectionTracker) accountRemovedConnection(conn protocol.Connection) {
