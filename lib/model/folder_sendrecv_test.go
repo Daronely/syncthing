@@ -916,6 +916,47 @@ func TestDeleteBehindSymlink(t *testing.T) {
 	}
 }
 
+// Reproduces https://github.com/syncthing/syncthing/issues/11019
+func TestStaleQueuedDeletionNotExecuted(t *testing.T) {
+	m, f := setupSendReceiveFolder(t)
+	ffs := f.Filesystem()
+
+	name := "foo"
+
+	// A file exists locally and the remote has deleted it, so the deletion
+	// is queued: it sits in the fileDeletions map between processNeeded()
+	// and processDeletions().
+	cur := createEmptyFileInfo(t, name, ffs)
+	cur.Version = protocol.Vector{}.Update(myID.Short())
+	localIndexUpdate(m, f.folderID, []protocol.FileInfo{cur})
+
+	del := cur
+	del.Deleted = true
+	del.Version = cur.Version.Update(device1.Short())
+	del.ModifiedBy = device1.Short()
+
+	// Before the queued deletion is executed, the remote announces a newer,
+	// valid version of the same file. The global winner is no longer the
+	// deletion, so the deletion is stale and must not remove the file.
+	newer := cur
+	newer.Version = cur.Version.Update(device1.Short()).Update(device1.Short())
+	newer.ModifiedBy = device1.Short()
+	m.sdb.Update(f.folderID, device1, []protocol.FileInfo{newer})
+
+	scanChan := make(chan string, 1)
+	dbUpdateChan := make(chan dbUpdateJob, 1)
+	f.deleteFile(del, dbUpdateChan, scanChan)
+
+	if _, err := ffs.Stat(name); err != nil {
+		t.Fatal("Expected the local file to be preserved, but it was deleted:", err)
+	}
+	select {
+	case u := <-dbUpdateChan:
+		t.Fatalf("Expected no db update for a stale deletion, got jobType %v for %v", u.jobType, u.file.Name)
+	default:
+	}
+}
+
 // Reproduces https://github.com/syncthing/syncthing/issues/6559
 func TestPullCtxCancel(t *testing.T) {
 	_, f := setupSendReceiveFolder(t)

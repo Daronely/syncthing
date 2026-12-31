@@ -78,6 +78,7 @@ var (
 	errModified               = errors.New("file modified but not rescanned; will try again later")
 	errUnexpectedDirOnFileDel = errors.New("encountered directory when trying to remove file/symlink")
 	errIncompatibleSymlink    = errors.New("incompatible symlink entry; rescan with newer Syncthing on source")
+	errStaleDeletion          = errors.New("deletion is stale, a newer version of the file has arrived; will try again later")
 	contextRemovingOldItem    = "removing item to be replaced"
 )
 
@@ -898,7 +899,38 @@ func (f *sendReceiveFolder) deleteFile(file protocol.FileInfo, dbUpdateChan chan
 		f.newPullError(file.Name, fmt.Errorf("delete file: %w", err))
 		return
 	}
+
+	// The deletion was queued when it was the global winner. If the global
+	// winner has since changed to a different, valid file, the deletion is
+	// stale and must not be executed: preserve the local file and let the
+	// next pull iteration sync the new version instead.
+	stale, err := f.deletionIsStale(file)
+	if err != nil {
+		f.newPullError(file.Name, fmt.Errorf("delete file: %w", err))
+		return
+	}
+	if stale {
+		f.sl.Debug("Not executing stale deletion, a newer version has arrived", file.LogAttr())
+		return
+	}
+
 	f.deleteFileWithCurrent(file, cur, hasCur, dbUpdateChan, scanChan)
+}
+
+// deletionIsStale returns true if the global winner for the file is now a
+// valid (non-deleted, non-invalid) FileInfo that the queued deletion no
+// longer beats. Executing such a deletion would remove a local file that the
+// cluster has since replaced with a newer version; the next pull iteration
+// will sync the new version instead.
+func (f *sendReceiveFolder) deletionIsStale(del protocol.FileInfo) (bool, error) {
+	global, ok, err := f.model.sdb.GetGlobalFile(f.folderID, del.Name)
+	if err != nil || !ok {
+		return false, err
+	}
+	if global.IsDeleted() || global.IsInvalid() {
+		return false, nil
+	}
+	return !global.Version.LesserEqual(del.Version), nil
 }
 
 func (f *sendReceiveFolder) deleteFileWithCurrent(file, cur protocol.FileInfo, hasCur bool, dbUpdateChan chan<- dbUpdateJob, scanChan chan<- string) {
@@ -1032,6 +1064,18 @@ func (f *sendReceiveFolder) renameFile(cur, source, target protocol.FileInfo, db
 	// Check that source is compatible with what we have in the DB
 	if err = f.checkToBeDeleted(source, cur, true, scanChan); err != nil {
 		return err
+	}
+	// The pending deletion must still be the global winner: if the
+	// cluster has since replaced the source file with a newer version,
+	// renaming the local file away would lose it. Abort so the caller
+	// tries the next candidate or pulls the target the normal way.
+	stale, gerr := f.deletionIsStale(source)
+	if gerr != nil {
+		return gerr
+	}
+	if stale {
+		f.sl.Debug("Not renaming, deletion is stale", source.LogAttr())
+		return errStaleDeletion
 	}
 	// Check that the target corresponds to what we have in the DB
 	curTarget, ok, err := f.model.sdb.GetDeviceFile(f.folderID, protocol.LocalDeviceID, target.Name)
