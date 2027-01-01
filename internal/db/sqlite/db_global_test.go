@@ -7,7 +7,9 @@
 package sqlite
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/syncthing/syncthing/lib/config"
@@ -71,6 +73,66 @@ func TestNeed(t *testing.T) {
 		t.Log(remoteNeed)
 		t.Fatal("bad remote need")
 	}
+}
+
+// TestNeedQueryUsesIndex guards the puller's hot path: the local need query
+// must use the partial index on the needed bit rather than scanning every
+// row of the files table. On folders with millions of files the difference
+// between an index seek and a full scan is seconds versus minutes
+// (syncthing/syncthing#10902).
+func TestNeedQueryUsesIndex(t *testing.T) {
+	t.Parallel()
+
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// Touch the folder so its database gets created.
+	err = db.Update(folderID, protocol.LocalDeviceID, []protocol.FileInfo{genFile("test1", 1, 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fdb, err := db.getFolderDB(folderID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The same query as neededGlobalFilesLocal, with the flag bits
+	// substituted the same way the SQL templates do it.
+	query := fmt.Sprintf(`EXPLAIN QUERY PLAN SELECT fi.sequence FROM fileinfos fi
+		INNER JOIN files g on fi.sequence = g.sequence
+		WHERE g.local_flags & %[1]d = 0 AND g.local_flags & %[1]d != 0`,
+		protocol.FlagLocalNeeded)
+	rows, err := fdb.sql.Query(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, detail := range plan {
+		if strings.Contains(detail, "INDEX files_needed") {
+			return // the plan uses the index, all good
+		}
+	}
+	t.Fatalf("need query does not use the files_needed index, plan: %v", plan)
 }
 
 func TestDropRecalcsGlobal(t *testing.T) {
